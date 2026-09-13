@@ -941,6 +941,30 @@ static Font loadfont(const char *pattern, int size, int *cps, int ncp) {
     return f;
 }
 
+// dynamic atlas: raylib draws '?' for any codepoint missing from the atlas, so a
+// fixed range silently drops Greek/Cyrillic/Hebrew/Vietnamese/etc. We grow the set
+// from the codepoints the document actually uses and rebuild the four fonts — only
+// on (re)load when something new appears, never per-frame.
+// ponytail: BMP only (color emoji / CJK want a fallback font, out of scope).
+static unsigned char g_seen[0x10000];
+static int *g_cps, g_ncp, g_cpcap, g_atlas = 72;
+static void cp_add(unsigned cp) {
+    if (cp >= 0x10000 || g_seen[cp]) return;
+    g_seen[cp] = 1;
+    if (g_ncp >= g_cpcap) { g_cpcap = g_cpcap ? g_cpcap*2 : 2048; g_cps = realloc(g_cps, g_cpcap*sizeof(int)); }
+    g_cps[g_ncp++] = (int)cp;
+}
+static void fonts_sync(const char *text, size_t len) {
+    int before = g_ncp;
+    for (size_t i = 0; i < len; ) { int adv = 1; cp_add((unsigned)GetCodepointNext(text+i, &adv)); i += adv; }
+    if (g_ncp == before) return;   // no new codepoints → keep the current atlas
+    if (g_reg.texture.id) { UnloadFont(g_reg); UnloadFont(g_bold); UnloadFont(g_ital); UnloadFont(g_mono); }
+    g_reg  = loadfont("sans-serif",             g_atlas, g_cps, g_ncp);
+    g_bold = loadfont("sans-serif:weight=bold", g_atlas, g_cps, g_ncp);
+    g_ital = loadfont("sans-serif:slant=italic",g_atlas, g_cps, g_ncp);
+    g_mono = loadfont("monospace",              g_atlas, g_cps, g_ncp);
+}
+
 // ── file io ─────────────────────────────────────────────────────────────────
 static char *slurp(const char *path, size_t *len) {
     FILE *f = fopen(path, "rb"); if (!f) return NULL;
@@ -1039,21 +1063,18 @@ int main(int argc, char **argv) {
     InitWindow(1000, 820, title);
     SetTargetFPS(120);
 
-    // codepoints: Latin + general punctuation (smart quotes, dashes, …) + arrows
-    int cap = 2048, ncp = 0; int *cps = malloc(cap*sizeof(int));
-    #define ADD(a,b) for (int c=(a); c<=(b); c++) { if (ncp>=cap){cap*=2;cps=realloc(cps,cap*sizeof(int));} cps[ncp++]=c; }
-    ADD(32, 0x24F) ADD(0x2010, 0x22FF)   // Latin+ · punctuation, currency, letterlike (™), arrows, math operators (for decoded entities)
-    #undef ADD
-    int atlas = 72;
-    g_reg  = loadfont("sans-serif",                atlas, cps, ncp);
-    g_bold = loadfont("sans-serif:weight=bold",    atlas, cps, ncp);
-    g_ital = loadfont("sans-serif:slant=italic",   atlas, cps, ncp);
-    g_mono = loadfont("monospace",                 atlas, cps, ncp);
-    free(cps);
+    // base atlas: Latin + general punctuation (smart quotes, dashes, …) + arrows.
+    // fonts_sync() grows this from each loaded doc, so non-Latin scripts render too.
+    for (int c = 32;     c <= 0x24F;  c++) cp_add(c);   // Latin+
+    for (int c = 0x2010; c <= 0x22FF; c++) cp_add(c);   // punctuation, currency, letterlike (™), arrows, math (decoded entities)
+    g_reg  = loadfont("sans-serif",             g_atlas, g_cps, g_ncp);
+    g_bold = loadfont("sans-serif:weight=bold", g_atlas, g_cps, g_ncp);
+    g_ital = loadfont("sans-serif:slant=italic",g_atlas, g_cps, g_ncp);
+    g_mono = loadfont("monospace",              g_atlas, g_cps, g_ncp);
 
     Doc doc = {0}; doc.cur = -1; doc.tbl = -1;
     char *sbuf = NULL; size_t slen = 0, scap = 0; int eof = 0;   // stdin: growing input buffer
-    if (!use_stdin) { size_t len; char *src = slurp(path, &len); if (src) { parse(&doc, src, len); free(src); } }
+    if (!use_stdin) { size_t len; char *src = slurp(path, &len); if (src) { fonts_sync(src, len); parse(&doc, src, len); free(src); } }
 
     float base = 19, target = 0, scroll = 0, content = 1, last_reload = 0;
     double change_seen = 0;   // born-time of the last change we've already scrolled to
@@ -1091,8 +1112,8 @@ int main(int argc, char **argv) {
                 }
         }
         if (dirty && now - last_reload > 0.033) {       // coalesce bursts to ~30/s
-            if (use_stdin) { if (sbuf) parse(&doc, sbuf, slen); }
-            else { size_t len; char *src = slurp(path, &len); if (src) { parse(&doc, src, len); free(src); } }
+            if (use_stdin) { if (sbuf) { fonts_sync(sbuf, slen); parse(&doc, sbuf, slen); } }
+            else { size_t len; char *src = slurp(path, &len); if (src) { fonts_sync(src, len); parse(&doc, src, len); free(src); } }
             dirty = false; last_reload = now; g_has_sel = 0;   // text changed → drop stale selection
         }
 
