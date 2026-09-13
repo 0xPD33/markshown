@@ -898,17 +898,43 @@ static float render(Doc *d, float W, float base) {
 }
 
 // ── fonts (resolved through fontconfig at runtime) ──────────────────────────
-static const char *fcmatch(const char *pattern) {
+static const char *fcmatch(const char *pattern, int *idx) {
     static char buf[8][4096]; static int k = 0; char *o = buf[k++ & 7];
-    char cmd[256]; snprintf(cmd, sizeof cmd, "fc-match -f '%%{file}' '%s' 2>/dev/null", pattern);
+    char cmd[256]; snprintf(cmd, sizeof cmd, "fc-match -f '%%{index}:%%{file}' '%s' 2>/dev/null", pattern);
     FILE *f = popen(cmd, "r"); o[0] = 0;
     if (f) { if (!fgets(o, 4096, f)) o[0] = 0; pclose(f); }
-    o[strcspn(o, "\n")] = 0; return o;
+    o[strcspn(o, "\n")] = 0;
+    char *sep = strchr(o, ':'); if (!sep) return o[0] = 0, o;
+    *idx = atoi(o); return sep + 1;
+}
+#define BE16(p) (((p)[0] << 8) | (p)[1])
+#define BE32(p) (((uint32_t)(p)[0] << 24) | ((uint32_t)(p)[1] << 16) | ((uint32_t)(p)[2] << 8) | (p)[3])
+// TTC collections: raylib only ever reads the face at offset 0, so repack the face
+// fontconfig chose into a standalone sfnt (header + table directory + tables).
+static unsigned char *ttc_face(const unsigned char *d, int n, int idx, int *outn) {
+    if (n < 16 || memcmp(d, "ttcf", 4) || idx < 0 || idx >= (int)BE32(d + 8)) return NULL;
+    uint32_t fo = BE32(d + 12 + 4*idx); if (fo + 12 > (uint32_t)n) return NULL;
+    int nt = BE16(d + fo + 4); size_t dir = 12 + 16*(size_t)nt, total = dir;
+    if (fo + dir > (uint32_t)n) return NULL;
+    for (int i = 0; i < nt; i++) total += (BE32(d + fo + 12 + 16*i + 12) + 3) & ~3u;
+    unsigned char *o = malloc(total); memcpy(o, d + fo, dir); size_t w = dir;
+    for (int i = 0; i < nt; i++) {
+        const unsigned char *r = d + fo + 12 + 16*i; uint32_t off = BE32(r + 8), len = BE32(r + 12);
+        if ((uint64_t)off + len > (uint64_t)n) { free(o); return NULL; }
+        size_t pad = (len + 3) & ~3u;
+        memcpy(o + w, d + off, len); memset(o + w + len, 0, pad - len);
+        unsigned char *ro = o + 12 + 16*i + 8; ro[0] = w >> 24; ro[1] = w >> 16; ro[2] = w >> 8; ro[3] = w;
+        w += pad;
+    }
+    *outn = (int)total; return o;
 }
 static Font loadfont(const char *pattern, int size, int *cps, int ncp) {
-    const char *path = fcmatch(pattern);
+    int idx = 0; const char *path = fcmatch(pattern, &idx);
     if (!path[0]) return GetFontDefault();
-    Font f = LoadFontEx(path, size, cps, ncp);
+    int n = 0; unsigned char *d = LoadFileData(path, &n); if (!d) return GetFontDefault();
+    int fn = 0; unsigned char *face = ttc_face(d, n, idx, &fn);
+    Font f = LoadFontFromMemory(".ttf", face ? face : d, face ? fn : n, size, cps, ncp);
+    free(face); UnloadFileData(d);
     if (f.texture.id == 0) return GetFontDefault();
     GenTextureMipmaps(&f.texture);                          // mip levels → clean text when scaled down small
     SetTextureFilter(f.texture, TEXTURE_FILTER_TRILINEAR);  // sample across mips instead of aliasing the 72px atlas
