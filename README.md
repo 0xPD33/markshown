@@ -15,7 +15,7 @@ and hot-reloads the instant a file changes, or reads a **live stream** from stdi
 something get written*: an LLM, an agent, a build log. Half-written markdown still renders, the newest change
 is always framed in view, and freshly written blocks flash green.
 
-It's one file: `markshown.c`, ~1300 lines.
+It's one file: `markshown.c`, ~1550 lines.
 
 ## What it renders
 
@@ -60,9 +60,8 @@ tail -f agent-notes.md | markshown -
 ```
 
 Mid-stream the document is *broken* markdown: an unterminated ` ``` ` fence, a half-typed table row. markshown
-sanitizes the tail so it still renders as prose, marks the live code block with a blinking caret, keeps the
-newest line in view, and flashes each freshly written block. When the stream ends (EOF) the final document
-freezes in place.
+renders the open fence as a live code block with a blinking caret, keeps the newest line in view, and flashes
+each freshly written block. When the stream ends (EOF) the final document freezes in place.
 
 `markshown -` reads stdin explicitly; piping into bare `markshown` (no tty on stdin) does the same. File +
 inotify mode is always intact.
@@ -73,22 +72,23 @@ inotify mode is always intact.
 - inotify hot-reload (survives atomic rename-writes)
 - stdin streaming with stream-robust partial rendering
 - **change-glow**: per-block diff on reload/stream; changed blocks flash a fading green bar + wash
-- **jump-to-change**: smooth-scrolls to the most recently edited/appended block (pauses when you scroll)
+- **jump-to-change**: smooth-scrolls to the most recently edited/appended block (pauses when you scroll, `End` resumes)
+- idles when nothing changes: no redraw, input and the stream are still polled
 
 **Render**
 - headings, **bold** / *italic* / ~~strike~~ / `inline code` / links (+ autolinks)
 - nested, ordered, and task lists (checkboxes write back to the file)
 - **column-aligned GFM tables** (honors `:--` / `:-:` / `--:` alignment)
 - **GitHub callouts**: `> [!NOTE]` `> [!TIP]` `> [!IMPORTANT]` `> [!WARNING]` `> [!CAUTION]`
-- **mermaid diagrams**: ` ```mermaid ` rendered via `mmdc` (background, cached), falls back to code if absent
+- **mermaid diagrams**: ` ```mermaid ` rendered via `mmdc` (background, cached on disk), falls back to code if absent
 - images: **local, remote (`http(s)` via `curl`), and inline**, plus syntax-highlighted fenced code
 - nested blockquotes, raw HTML (block verbatim + inline `<br>`), hard line breaks, numeric/named HTML entities
 - tokyonight theme; fonts resolved at runtime via `fc-match`
 
 **Interact**
-- scroll (wheel / keys), zoom (`+`/`-` or ctrl+wheel), incremental **search** (`/`, `n`/`N`)
+- scroll (wheel / keys), zoom (`+`/`-` or ctrl+wheel), incremental **search** (`/`, `n`/`N`) across prose and code
 - text selection (drag / double-click) + copy, per-code-block copy button
-- clickable links (with URL tooltip) and task checkboxes
+- clickable links (with URL tooltip, `#anchor` links jump to the heading) and task checkboxes
 - **outline sidebar** (`o` / `Tab`) with click-to-jump + a change-minimap strip
 
 ## Keybindings
@@ -96,11 +96,14 @@ inotify mode is always intact.
 | Key | Action |
 |:----|:-------|
 | `j` / `k`, `↓` / `↑`, wheel | scroll |
-| `PgDn` / `PgUp`, `g` / `G`, `Home` / `End` | page / jump / follow |
+| `PgDn` / `PgUp` | page |
+| `g` / `Home` | top |
+| `G` / `End` | bottom, and follow new changes again |
 | `+` / `-`, ctrl+wheel | zoom |
 | `/`, then `n` / `N` | search, next / previous match |
 | `o` / `Tab` | toggle outline sidebar |
 | `Ctrl+C` | copy selection |
+| `Esc` | close search / clear selection |
 | `q` | quit |
 
 Mouse: drag or double-click to select, click links, checkboxes, and outline entries, hover a code block for
@@ -113,6 +116,9 @@ These are resolved from `PATH` at runtime; markshown degrades gracefully without
 - **`mmdc`** ([mermaid-cli](https://github.com/mermaid-js/mermaid-cli)): renders ` ```mermaid ``` ` blocks to
   images. Without it, mermaid blocks render as highlighted code. (Wired into the Nix flake.)
 - **`curl`**: fetches `http(s)` images. Without it, remote images show a placeholder.
+
+Rendered diagrams are kept in `$XDG_CACHE_HOME/markshown` (default `~/.cache/markshown`), one PNG per diagram
+source, so a diagram renders once. It is safe to delete that directory.
 
 ## Build
 
@@ -129,9 +135,10 @@ Wayland on raylib 6.0.
 ## How it works
 
 A single file. md4c parses markdown into a flat list of blocks; a small render loop flows runs across mixed
-fonts, lays out tables, and draws everything with raylib each frame. A pre-parse pass keeps half-streamed
-markdown sane. Images and mermaid diagrams are rendered/fetched in background processes and swapped in when
-ready, so the 120 fps loop never blocks.
+fonts, lays out tables, and draws everything with raylib each frame. A fence that is still open at the end of
+a stream is marked as live. Images and mermaid diagrams are rendered/fetched in background processes and
+swapped in when ready, so the 120 fps loop never blocks. When nothing moves, the loop stops drawing and only
+polls for input and new data.
 
 ## License
 

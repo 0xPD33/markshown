@@ -60,7 +60,7 @@ A missing one falls back to a placeholder:
 > Pipe a stream in with `cmd | markshown -` to watch markdown get written live.
 
 > [!WARNING]
-> An unterminated code fence mid-stream is closed synthetically so the tail still renders.
+> An unterminated code fence mid-stream renders as a live code block with a caret.
 
 ## Mermaid
 
