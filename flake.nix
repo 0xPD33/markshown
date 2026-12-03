@@ -10,7 +10,7 @@
     in {
       packages.${system}.default = pkgs.stdenv.mkDerivation {
         pname = "markshown";
-        version = "0.1.0";
+        version = "0.2.0";
         src = ./.;
         buildInputs = [ pkgs.raylib pkgs.md4c ];
         # fc-match is invoked at runtime; wrap so it's always on PATH.
@@ -24,6 +24,12 @@
           # fc-match (fonts) + mmdc (optional, mermaid diagrams) resolved at runtime via PATH.
           wrapProgram $out/bin/markshown --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.fontconfig.bin pkgs.mermaid-cli ]}
         '';
+        meta = {
+          description = "Tiny GPU-accelerated live markdown viewer";
+          license = pkgs.lib.licenses.mit;
+          mainProgram = "markshown";
+          platforms = pkgs.lib.platforms.linux;
+        };
       };
 
       apps.${system}.default = {
